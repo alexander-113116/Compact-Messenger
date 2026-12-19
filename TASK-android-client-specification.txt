@@ -24,6 +24,7 @@ Budget: ≤ 250 lines of Kotlin, APK ≤ 6 MB.
 5. **WebView settings:** JS, DOM storage, database on. Do not call `pauseTimers()` in `onPause`. Handle back button (goBack, else moveTaskToBack). `configChanges="orientation|screenSize|keyboardHidden"` so the WebView is not recreated.
 6. **Web client changes:** add a `window.__onFcmToken` / `window.__onPush` shim, gate `pushSetup()`. Nothing else.
 7. **Meeting room:** gate with `BuildConfig.SHELL_BUILD` at entry points (`btnMeet`, `new Link`, `new Xfer`). Do not delete the code.
+8. **Servers list:** New accounts should be a widget for entering possible servers IP (first - priority to connect, following with less).
 
 ## Out of scope
 
