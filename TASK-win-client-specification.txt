@@ -1,0 +1,90 @@
+Meeting room should stay for browser usage only, whereas the clients can be in browser and also as native system applications (for Android, for Win, for Linux). We need to verify approach for Win: is it possible to have an extreamely small, completely rely on system libraries, easy to compile (probably C-based application), small sources, only messenging without calls/video/etc. desktop client? If yes, what language and libraries can be used?
+
+Yes. For Windows, an **extremely small desktop client that completely relies on system libraries, is easy to compile, and contains only messaging functionality** is feasible. The core approach is the same as with Android: **do not rewrite the web client; use a thin native shell to wrap it**.
+
+### Conclusion
+
+Use **C++ (Win32) + WebView2**. WebView2 is Microsoft's official Edge (Chromium) embedded control, and the runtime is already built into Windows 10/11, so your installer does not need to bundle a browser engine. The native shell is only responsible for three things: creating the window, hosting the WebView, and handling self-signed certificates and notifications. The messaging logic, encryption, and UI all remain in your existing HTML/JS.
+
+### Why This Approach
+
+| Requirement | How to Satisfy It |
+|---|---|
+| Extremely small source code | Native code is only ~200–300 lines of C++; the web client remains unchanged |
+| Rely on system libraries | WebView2 runtime is built into Windows; TLS and networking are handled by the system |
+| Easy to compile | A single Visual Studio C++ project, no complex dependencies |
+| Messaging only (no calls) | Do not instantiate `Link` / `RTCPeerConnection`; gate it with a flag |
+| Self-signed certificate | Handle it through WebView2 events or system certificate store |
+
+### Self-Signed Certificate Handling
+
+WebView2 inherits the system's certificate validation behavior. There are two approaches:
+
+**Approach A (Recommended): Install the certificate into the system trust store.** Import your self-signed CA into "Trusted Root Certification Authorities" on the target machine. WebView2 will then trust it automatically, with no code changes.
+
+**Approach B: Intercept in code.** WebView2 provides certificate error events that allow you to continue loading for specific hosts. This is equivalent to `SslErrorHandler.proceed()` on Android, but scoped to the WebView2 control.
+
+If your server uses WinHTTP directly (not WebView2), you can set `WINHTTP_OPTION_SECURITY_FLAGS` to ignore certificate errors, but this **only applies to local development and debugging**; production environments should use the system trust store.
+
+### Notification Implementation
+
+Windows desktop notifications (Toast) have a clear official recommendation as of 2026: **Windows App SDK's `AppNotificationManager`**.
+
+| API | Status | Recommendation |
+|---|---|---|
+| Windows App SDK `AppNotification` | Officially recommended | **Choose this for new projects** |
+| Community Toolkit Notifications | Archived (2022) | Maintenance only |
+| `Windows.UI.Notifications` (WinRT) | Maintenance only | Do not use for new projects |
+| `NotifyIcon.ShowBalloonTip` | Legacy but usable | Simple scenarios acceptable |
+
+For unpackaged Win32 applications, `AppNotificationManager` can send Toast notifications directly, but you need to register a COM activator to handle notification click callbacks.
+
+### Architecture Overview
+
+```
+┌─────────────────────────────────────┐
+│  C++ Win32 Shell (~250 lines)       │
+│  ├─ CreateWindowEx (main window)    │
+│  ├─ WebView2 control                │
+│  ├─ Certificate error handler       │
+│  ├─ AppNotificationManager          │
+│  └─ JS bridge (postMessage)         │
+├─────────────────────────────────────┤
+│  WebView2 (system Edge runtime)     │
+│  └─ Your existing HTML/JS client    │
+│     ├─ crypto.subtle (identity)     │
+│     ├─ IndexedDB (encrypted vault)  │
+│     ├─ WebSocket (signalling)       │
+│     └─ UI (accounts/contacts/chat)  │
+└─────────────────────────────────────┘
+```
+
+### What the Native Shell Must Do
+
+1. **Create the window and WebView2**, loading `https://your-server/` or local `assets/index.html`.
+2. **Handle certificate errors**: When the self-signed certificate triggers an error, allow continuation for the configured host.
+3. **Bridge push notifications**: Since WebView2 does not have complete Web Push support, you need a native channel to receive message alerts (for example, a persistent WebSocket or polling) and display them via `AppNotificationManager`.
+4. **JS ↔ Native communication**: Use `window.chrome.webview.postMessage()` to send messages from JS to C++, and `PostWebMessageAsJson()` to send from C++ to JS.
+5. **Gate the meeting room**: Add a `SHELL_BUILD` flag in JS to hide the "New meeting link" button and prevent instantiation of `RTCPeerConnection`.
+
+### What NOT to Do
+
+- **Do not use WinHTTP/WinINet to rewrite the client**. That would require reimplementing all crypto, storage, and protocol logic, multiplying the source size by 10x.
+- **Do not bundle a Chromium runtime**. WebView2 relies on the system's Edge runtime; bundling it would add hundreds of MB.
+- **Do not use the archived Community Toolkit Notifications**. Use `AppNotificationManager`.
+- **Do not delete the meeting room code**. Keep it for browser deployment and only gate it in the shell build.
+
+### Comparison with Android Approach
+
+| | Android | Windows |
+|---|---|---|
+| Shell language | Kotlin | C++ (Win32) |
+| Web container | WebView | WebView2 |
+| Self-signed certificate | `network_security_config.xml` | System trust store or WebView2 event |
+| Notifications | FCM + `NotificationManager` | `AppNotificationManager` |
+| Background keep-alive | Foreground Service | Tray icon + background process |
+| Native code size | ~250–300 lines | ~200–300 lines |
+
+### One-Sentence Summary
+
+**Use ~250 lines of C++ Win32 to wrap your existing web client in WebView2, handle self-signed certificates through the system trust store, display notifications through Windows App SDK's `AppNotificationManager`, and gate the meeting room with a flag. The source code remains extremely small, compilation requires only Visual Studio, and the runtime depends entirely on Windows built-in components.**

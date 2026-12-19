@@ -1,0 +1,91 @@
+check is it possible to have a client for linux? Ubuntu and Debian. Still minimum sources, minimum libraries, meeting-room with video/audio/etc. can be handled by browser but notifications, self-signed certificate skip logic, accounts and contacts management should be done within to light-weight client
+
+
+Yes, Linux (Ubuntu/Debian) is fully feasible. The approach mirrors Windows: a thin native shell wrapping the existing web client in **WebKitGTK** (the system web engine), with certificate interception and notifications handled natively.
+
+### Conclusion
+
+Use **C + GTK4 + WebKitGTK 6.0** (or GTK3 + WebKit2GTK 4.1 for broader Debian compatibility). The shell is ~200–300 lines of C. WebKitGTK is a system package on Ubuntu/Debian, so the binary stays tiny and compilation is a single `gcc` command with `pkg-config`.
+
+### Why WebKitGTK
+
+- **System-provided engine**: Ubuntu/Debian ship `libwebkit2gtk-4.1-0` (GTK3) or `libwebkitgtk-6.0-4` (GTK4) as standard packages. No bundling.
+- **C API**: Direct `#include <webkit/webkit.h>` or `<webkit2/webkit2.h>`, compile with `pkg-config --cflags --libs`.
+- **Proven pattern**: Existing projects like `python-whatsapp-gtk` already do exactly this — GTK4 + WebKitGTK 6.0 wrapper with native notifications and background mode.
+
+### Certificate Interception (Code-Level)
+
+WebKitGTK provides the exact hook you need: **`WebKitWebView::load-failed-with-tls-errors`**.
+
+On each TLS failure, evaluate three conditions (same fail-closed logic as Windows):
+
+| # | Condition |
+|---|---|
+| 1 | Error is a certificate validation failure (not network unreachable, etc.) |
+| 2 | Request host matches `APP_HOST` |
+| 3 | Certificate thumbprint matches pinned `CERT_SHA256` |
+
+If all three match, call **`webkit_web_context_allow_tls_certificate_for_host()`** to allow the certificate for that host. Otherwise, let the load fail.
+
+**Do not** use `webkit_web_context_set_tls_errors_policy(WEBKIT_TLS_ERRORS_POLICY_IGNORE)` — it disables validation globally and is explicitly warned against for internet applications.
+
+### Notifications
+
+Use **libnotify** (`notify-send` / `libnotify` C API), which implements the Desktop Notifications Specification via D-Bus. It works across GNOME, KDE, XFCE, and others.
+
+Minimal C pattern:
+```c
+#include <libnotify/notify.h>
+notify_init("messenger");
+NotifyNotification *n = notify_notification_new("New message", "From Alice", "mail-unread");
+notify_notification_show(n, NULL);
+```
+
+For click-to-focus behavior after app exit, set `app_name` to match the `.desktop` file name and add a `default` action so the notification server can relaunch the app.
+
+### Background Mode
+
+Same pattern as Windows: **hide window on close, do not exit**. Keep the GTK main loop running and the WebKitGTK WebView alive (WebSocket stays open). Provide an explicit quit path (e.g., `Ctrl+Q` or a menu item) via the JS bridge.
+
+`python-whatsapp-gtk` confirms this works: closing the window keeps the app running with notifications arriving, and clicking a notification brings the window back.
+
+### JS Bridge
+
+WebKitGTK exposes `window.webkit.messageHandlers.<name>.postMessage()` for JS→Native, and `webkit_web_view_evaluate_javascript()` for Native→JS. Same three-message contract as Windows: `exit`, `foreground`, `push`.
+
+### Web Client Changes
+
+Identical to Windows: two changes gated by `SHELL_BUILD`:
+1. Meeting room gate at entry points (`btnMeet`, `new Link`, `new Xfer`).
+2. Shim: `window.SHELL_BUILD = true; window.__nativeExit = () => window.webkit.messageHandlers.native.postMessage({t:"exit"});`
+
+### Build Dependencies
+
+**Ubuntu/Debian (GTK4 + WebKitGTK 6.0):**
+```bash
+sudo apt install build-essential pkg-config libgtk-4-dev libwebkitgtk-6.0-dev
+gcc -std=c11 $(pkg-config --cflags gtk4 webkitgtk-6.0) shell.c -o shell $(pkg-config --libs gtk4 webkitgtk-6.0) -lnotify
+```
+
+
+**GTK3 + WebKit2GTK 4.1 (broader Debian compatibility):**
+```bash
+sudo apt install libgtk-3-dev libwebkit2gtk-4.1-dev
+gcc shell.c -o shell `pkg-config --cflags --libs gtk+-3.0 webkit2gtk-4.1` -lnotify
+```
+
+
+### Comparison: Windows vs Linux
+
+| | Windows | Linux (Ubuntu/Debian) |
+|---|---|---|
+| Shell language | C++ (Win32) | C (GTK) |
+| Web engine | WebView2 (system Edge) | WebKitGTK (system package) |
+| Cert hook | `ServerCertificateErrorDetected` | `load-failed-with-tls-errors` + `allow_tls_certificate_for_host` |
+| Notifications | `AppNotificationManager` | libnotify (D-Bus) |
+| Background | Hide window, keep process | Hide window, keep GTK loop |
+| Native code | ~250–300 lines | ~200–300 lines |
+
+### One-Sentence Summary
+
+**Use ~250 lines of C with GTK4 + WebKitGTK 6.0 to wrap the existing web client; intercept TLS errors via `load-failed-with-tls-errors` and pin host + thumbprint; send notifications through libnotify; hide-on-close for background persistence. WebKitGTK is a system package on Ubuntu/Debian, so the binary stays tiny and compilation is one `gcc` command.**

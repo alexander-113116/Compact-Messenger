@@ -1,0 +1,48 @@
+# Prompt for Coding Agent: Minimal Android WebView Wrapper
+
+Wrap the existing web messenger client in the smallest possible Android app. Do not rewrite the web client. Change server part if required. Keep code and changes as minimum as possible.
+
+## Deliverable
+
+Kotlin Android app (minSdk 24, targetSdk 34):
+
+- One `Activity` with a `WebView` loading `BuildConfig.APP_URL`
+- One foreground `Service` (`dataSync`) keeping the process alive
+- One `FirebaseMessagingService` showing notifications
+- `res/xml/network_security_config.xml` trusting the bundled self-signed CA
+- A tiny `JavascriptInterface` bridge
+- Manifest, Gradle, minimal resources
+
+Budget: ≤ 250 lines of Kotlin, APK ≤ 6 MB.
+
+## Requirements
+
+1. **No SSL warning.** Bundle the self-signed CA as `res/raw/server_ca.pem`, reference it from `network_security_config.xml` for the server host only. Do not call `SslErrorHandler.proceed()` unless the CA cannot be bundled — in that case, only for the configured host.
+2. **Stay alive in background.** Start a `dataSync` foreground service from `MainActivity.onCreate` with a persistent low-importance notification. Return `START_STICKY`. No boot receiver. No `WorkManager`.
+3. **Notify while backgrounded.** Use native FCM (`firebase-messaging` is the only dependency). `onNewToken` → `evaluateJavascript("window.__onFcmToken('$t')")`. `onMessageReceived` → show a notification; if the WebView is visible, also call `window.__onPush(...)`.
+4. **Permissions:** `INTERNET`, `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`. Request `POST_NOTIFICATIONS` at first launch. Nothing else.
+5. **WebView settings:** JS, DOM storage, database on. Do not call `pauseTimers()` in `onPause`. Handle back button (goBack, else moveTaskToBack). `configChanges="orientation|screenSize|keyboardHidden"` so the WebView is not recreated.
+6. **Web client changes:** add a `window.__onFcmToken` / `window.__onPush` shim, gate `pushSetup()`. Nothing else.
+7. **Meeting room:** gate with `BuildConfig.SHELL_BUILD` at entry points (`btnMeet`, `new Link`, `new Xfer`). Do not delete the code.
+
+## Out of scope
+
+Meeting room, WebRTC, file transfer, iOS, server-side FCM sender, any UI beyond the WebView.
+
+## Decisions (do not second-guess)
+
+- **Trust the CA in config, not in code.** Platform-level trust is scoped to one host and requires no bypass. `proceed()` suppresses all SSL errors everywhere.
+- **Foreground service, not WorkManager/AlarmManager.** Only a foreground service keeps the process and WebSocket alive.
+- **Native FCM, not Web Push in WebView.** Web Push does not route reliably through WebView on Android. FCM is the only dependable path.
+- **Wrap, do not rewrite.** JS owns protocol and vault; Kotlin owns lifecycle and push. Rewriting multiplies source by ~10× and forks the protocol.
+- **Gate the meeting room, don't delete it.** One source file, one protocol, no dead branch the shell can reach.
+
+## Acceptance
+
+1. APK opens with no SSL warning.
+2. Home button → WebSocket stays connected ≥ 10 min.
+3. Background push → notification within 5 s.
+4. Notification tap opens the relevant chat.
+5. Kotlin ≤ 850 lines, APK ≤ 16 MB.
+6. Web client diff is limited to the `SHELL_BUILD` guard and the two JS shims.
+7. Meeting room button to open in general browser; `RTCPeerConnection` never constructed; use a common browser for meeting-rooms.
